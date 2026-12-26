@@ -50,6 +50,29 @@ A separate [Ubuntu 24.04 run](https://github.com/Valen-Team/open-skydive/actions
 
 The [diagnostic repeat](https://github.com/Valen-Team/open-skydive/actions/runs/51946391430/job/160608214867) passed the English positive control again. All six Mandarin inputs failed, including a plain request for Sunset. For “把配色改成日落，算了取消” at rate 145 the last partial transcript was “one”. At 175 it was “U four f, I'm for free, I want”. No final transcript was exposed to the test listener. These failures include recognition problems, so this run cannot isolate the cancellation logic. The synthetic results above do not establish how a human microphone trial would behave.
 
+### Replaying Mandarin on Linux
+
+The [same-WAV comparison](https://github.com/Valen-Team/open-skydive/actions/runs/51952203879/job/160626391138) exposed a problem in the input audio. On Ubuntu 24.04, `espeak-ng -v cmn -q -x '把配色改成日落'` switched to English phonemes and pronounced tone numbers as words. The bundled recognizer produced English even when it received that WAV directly, bypassing Chromium. This explains the failed synthetic control. It does not establish a Linux microphone defect.
+
+[The replay tool](../tools/check-linux-speech.mjs) uses Kokoro v1.1-zh with the Mandarin lexicon and retains eSpeak NG for the English control. It passes the same 16 kHz mono WAV first to the bundled recognizer in 20 ms frames and then to the installed app through Chromium's fake microphone. The direct path requires one matching final transcript, ignoring case, spaces and punctuation. Each canvas trial starts on Sea in a new profile. Cancellation requires an explicit stop with no errors or theme changes, including transient changes. Corrections must select Forest without first selecting Sunset.
+
+The [first run with Mandarin audio](https://github.com/Valen-Team/open-skydive/actions/runs/51953407683/job/160630142741) passed six of seven trials. The direct transcript contained “不对改成森林”. The microphone's last partial contained “部队改成森林” and the canvas selected Sunset. The practice planner now accepts the homophone only in a spoken theme correction with two known swatches. An incomplete or ambiguous replacement rejects the request. This leaves dictation and desktop control unchanged.
+
+The [Ubuntu 24.04 DEB retest](https://github.com/Valen-Team/open-skydive/actions/runs/51954019158/job/160632139544) at `cbd59d9` passed 7/7. The English and Mandarin controls each selected Sunset once. “算了取消” at 1× and 1.2×, its unpunctuated 1× variant and “别改了” each produced one stop and no theme changes. “不对，改成森林” selected Forest once. The last microphone partial in that trial contained “不对”. A [session regression](../tests/session.test.mjs) separately replays the earlier “部队” transcript. These synthetic samples cannot measure human recognition accuracy or real microphone latency.
+
+To repeat on a disposable Ubuntu desktop, install the DEB built from this checkout with the bundled `zh-en` pack. Install Node 24, Xvfb, xauth, SoX and eSpeak NG. Run from the repository root. The test synthesizer stays outside the application.
+
+```sh
+set -eu
+npm ci --ignore-scripts --no-fund --no-audit
+work=$(mktemp -d)
+model=kokoro-int8-multi-lang-v1_1
+curl -fLsS "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$model.tar.bz2" -o "$work/tts.tar.bz2"
+echo "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c  $work/tts.tar.bz2" | sha256sum -c -
+tar -xjf "$work/tts.tar.bz2" -C "$work"
+SKYDIVE_SPEECH_WARMUP=0 SKYDIVE_TEST_KOKORO="$work/$model" xvfb-run -a node tools/check-linux-speech.mjs
+```
+
 ## Native Wayland · [#196](https://github.com/Valen-Team/open-skydive/issues/196)
 
 The [Ubuntu 24.04 test](https://github.com/Valen-Team/open-skydive/actions/runs/51946391430/job/160608215123) used a native GTK 3 window under KWin 5.27.11 nested on an isolated Xvfb display. The GTK backend and display socket were Wayland. The source probe configured Guide only, local reading on and metadata sharing off. Three AT-SPI reads identified two Save buttons and a protected region without the password value (17.03 / 5.53 / 4.05 ms). The fixture swapped panels before the first hit test. Both the app's local access layer and the worker refused hit tests with `wayland_occlusion_unverified`. Disabling reading returned `local_ax_disabled`.

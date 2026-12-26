@@ -560,6 +560,23 @@ test('withdrawal cancels older reviews and never treats quoted literals as comma
   }
 })
 
+test('a misheard Mandarin theme correction selects only the replacement on the practice canvas', async () => {
+  const anchors = { dusk: { x: 10, y: 20 }, forest: { x: 40, y: 50 }, sea: { x: 70, y: 80 }, title: { x: 90, y: 95 } }
+  const { session, actions } = harness({ anchors: () => anchors }, { mode: 'local', desktop: false })
+  const phrase = '把配色改成日落， 部队改成森林'
+  await session.submit(phrase, { voice: true })
+  assert.deepEqual(actions, [{ name: 'click', ...anchors.forest }])
+  const plan = (s) => planLocal(s, anchors, { voice: true })
+  assert.deepEqual(plan('把主题换成森林，部队，改为海蓝。')[0], { name: 'click', ...anchors.sea })
+  assert.deepEqual(plan('把颜色改成日落不对改成森林')[0], { name: 'click', ...anchors.forest })
+  for (const tail of ['', '改成', '改成未知', '改成森林或海蓝', '改成森林，算了取消', '改成森林，别改了']) {
+    assert.throws(() => plan('把配色改成日落，部队' + tail))
+  }
+  assert.throws(() => planLocal(phrase, null, { voice: true }))
+  assert.deepEqual(plan('输入“' + phrase + '”')[0], { name: 'type', text: phrase })
+  assert.equal(plan('把标题改成部队')[2].text, '部队')
+})
+
 test('a spoken withdrawal leaves the practice swatch alone and preserves literal text', async () => {
   const anchors = { dusk: { x: 10, y: 20 }, title: { x: 40, y: 50 } }
   const { session, actions } = harness({ anchors: () => anchors }, { mode: 'local', desktop: false })

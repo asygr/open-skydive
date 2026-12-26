@@ -229,6 +229,19 @@ function single(text, anchors, voice) {
   if (fast) return [fast]
   if (withdrawn(s) || /如果|除非|假如|要是|仅当|只在|\b(?:if|unless|when|provided that|si|a menos que|salvo que|cuando)\b/i.test(unquoted(s)))
     throw Error('指令包含撤回或条件，请明确要执行的操作')
+  // The bilingual recognizer can hear 不对 as 部队. Only interpret that
+  // homophone between two explicit theme edits on the practice canvas.
+  // An incomplete correction must not fall through to the first swatch.
+  if (voice && anchors) {
+    const edit = /^(?:把|将)?(?:配色|主题|颜色)(?:改成|改为|换成|换为)\s*([^,，。\s]+?)[,，。\s]*(?:不对|部队)[,，。\s]*(.*)$/u.exec(s)
+    if (edit) {
+      const exactTheme = (label) => themes.find(([, re]) => re.exec(label)?.[0] === label)?.[0]
+      const replacement = /^(?:改成|改为|换成|换为)\s*(.+)$/u.exec(edit[2])
+      const target = replacement && exactTheme(replacement[1])
+      if (!exactTheme(edit[1]) || !target || !anchors[target]) throw Error('指令不完整，请补充')
+      return [{ name: 'click', ...anchors[target] }]
+    }
+  }
   const points = [...s.matchAll(point)].map(([, x, y]) => ({ x: Number(x), y: Number(y) }))
   const [p, end] = points
   if (!p) {

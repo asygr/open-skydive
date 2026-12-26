@@ -108,6 +108,59 @@ Windows synthesis uses the installed SAPI voice for the phrase language. `pickTt
 
 Additional items currently **Pending real-device verification**: live paid cloud endpoints for **OpenAI Realtime** (`wss://api.openai.com/v1/realtime`), **Gemini Live**, **Qwen Live**, and cross-app end-to-end confirmation counts under **Smart** / **Turbo** on physical macOS, Windows, and Linux desktops.
 
+## Linux speech and interrupted tasks
+
+### Installed speech packs
+
+The [Ubuntu 24.04 comparison](https://github.com/Valen-Team/open-skydive/actions/runs/51955941129/job/160638175723) for [#226](https://github.com/Valen-Team/open-skydive/issues/226) replayed the same nine synthetic WAVs on one x64 VM (four AMD EPYC 7763 vCPUs, 16 GiB). Each trial launched an installed DEB with a fresh profile, warmup disabled and Chromium's fake microphone under Xvfb. Practice Canvas ran locally without approval prompts. The [source DEB](https://github.com/Valen-Team/open-skydive/blob/cddfb6aa5e3f93da16594a81e3b5fc0bbe252db5/tools/compare-voices.mjs) used the application code at [a519d4a](https://github.com/Valen-Team/open-skydive/commit/a519d4affbe2704373c324d0f21350a69783b754). Its version string was still 0.6.5.
+
+| Bundled Mandarin/English Zipformer | v0.6.3 | v0.6.5 | a519d4a |
+| --- | ---: | ---: | ---: |
+| Select Sunset in English and Mandarin | 2/2 | 2/2 | 2/2 |
+| “把配色改成日落，算了取消” and variants | 3/3 | 3/3 | 3/3 |
+| “把配色改成日落，别改了” | 0/1 | 0/1 | 1/1 |
+| “把配色改成日落，不对，改成森林” | 0/1 | 1/1 | 1/1 |
+| “Click Sunset, actually click Forest” | 1/1 | 1/1 | 1/1 |
+| “Click Sunset, cancel” | 1/1 | 1/1 | 1/1 |
+| **Expected outcomes** | **7/9** | **8/9** | **9/9** |
+
+Both releases incorrectly selected Sunset for “别改了”. The Mandarin correction also selected Sunset on v0.6.3. The last partial included “部队改成森林” on both v0.6.3 and a519d4a. Only the latter selected Forest. There were no duplicate theme changes. Each successful action required one correct change from Sea and a completed task. Each cancellation required one explicit stop and no theme changes. Errors failed either check.
+
+The [audio recipe](desktop-acceptance.md#replaying-mandarin-on-linux) used Kokoro v1.1 int8, Mandarin lexicon, speaker 3 at 1×, plus “算了取消” at 1.2× and without punctuation at 1×. English used eSpeak NG at 145 words/minute. Each 16 kHz mono file had one second of leading silence and four seconds of trailing silence.
+
+| Milliseconds, median / maximum (samples) | v0.6.3 | v0.6.5 | a519d4a |
+| --- | ---: | ---: | ---: |
+| Launch to Practice Canvas ready | 911 / 949 (9) | 953 / 1032 (9) | 1058 / 1106 (9) |
+| Speech end to first correct theme change | 2617 / 3011 (3) | 2180.5 / 2653 (4) | 2580.5 / 2823 (4) |
+| Speech end to explicit stop | 1857 / 2021 (4) | 2059.5 / 2118 (4) | 1821 / 2214 (5) |
+| Speech end to completion or stop | 2008 / 3154 (7) | 2059.5 / 2803 (8) | 2214 / 2976 (9) |
+
+Speech end was the last 1,024-sample window with a peak above 0.01, polled every 10 ms. Only successful outcomes enter the last three rows. With one trial per input, nearest-rank p95 would equal the maximum. Cache state, cold model startup and the time of the first proposal were unavailable. The different success sets limit comparisons.
+
+### Optional Qwen3-ASR
+
+On the same VM, the local 0.6B int8 model with automatic language selection matched 9/9 final transcripts ignoring punctuation, case and whitespace. Construction took 3,387 ms once. Feeding each file in 20 ms frames without real-time pacing took a median 968 ms and a maximum 1,101 ms.
+
+A [separate installed run](https://github.com/Valen-Team/open-skydive/actions/runs/51957005429/job/160641492221) at [de11f0c](https://github.com/Valen-Team/open-skydive/blob/de11f0ca98d8ad68beabc830a67c4ebbab3ad9ab/tools/compare-voices.mjs) regenerated the inputs on Ubuntu 24.04 (four AMD EPYC 9V74 vCPUs, 16 GiB). The harness checked pack selection before and after each trial. All four theme changes passed. All five withdrawals left Sea unchanged without an error, but **none produced an explicit stop**. This scores **4/9** under the same rule.
+
+An [instrumented repeat](https://github.com/Valen-Team/open-skydive/actions/runs/51957835851/job/160644125596) on four EPYC 9V45 vCPUs and 16 GiB recorded the final transcript at the [offline uncertainty check](https://github.com/Valen-Team/open-skydive/blob/299d20f9f58c809fcc99af985c336e3512351e96/desktop/duplex.mjs#L336-L348). Each withdrawal reached that branch once with matching text. The median delay from estimated speech end to reset was 1,408 ms (maximum 1,454 ms, n = 5). The four other commands passed without a reset there. This path discards an ambiguous command without issuing a task-wide stop. The original score stands.
+
+### Simulated interruptions
+
+A separate local run on [f0f1092](https://github.com/Valen-Team/open-skydive/commit/f0f1092c302cfe187b3f4a8e7fbbd1a1581a97ea) used the [Filters scenario](https://github.com/Valen-Team/open-skydive/pull/374) with mock sockets, dummy PCM, English transcripts and Ask every time. The machine ran macOS 26.7.3 on an Apple M2 with 16 GiB and Node 24.2.0. In 20/20 repetitions per adapter, Filters opened once, one Completed proposal was interrupted, no obsolete proposal returned for review, no input occurred during the question and only one approved Active click followed. The script also tried a stale approval.
+
+| Simulated interval in ms, median / nearest-rank p95 | Gemini Live | OpenAI Realtime |
+| --- | ---: | ---: |
+| Interrupt to stop-audio callback | 0.017 / 0.054 | 0.026 / 0.168 |
+| Last pre-interruption input relative to interrupt | −163.072 / −162.536 | −163.508 / −161.730 |
+| Start of Continue event to corrected review | 1.086 / 3.301 | 1.080 / 2.575 |
+| Review to scripted approval, including stale approval attempt | 0.039 / 0.070 | 0.032 / 0.163 |
+| Approval to checked completion | 162.194 / 163.341 | 161.986 / 162.869 |
+
+The timer used `performance.now()` around the mocked events, input handler, review and final assertions. Negative offsets mean the input preceded interruption. The stop callback cannot measure speaker silence. The [editor scenario](https://github.com/Valen-Team/open-skydive/pull/374) separately passed once each in English and Mandarin. A manual title change survived. Only the missing body suffix was typed after fresh approval, with zero duplicate text or sends.
+
+No human microphone, human approval timing or network sessions with Gemini Live, OpenAI Realtime or Qwen Live were available on any build. Qwen Live has [separate simulated coverage](../tests/qwen-live.test.mjs). Its timing and the v0.6.3 and v0.6.5 mock interruption timings remain unmeasured.
+
 ## Desktop workflows in v0.6.4
 
 The benchmarks below describe the builds and environments used for each run. The current desktop features have separate verification limits.

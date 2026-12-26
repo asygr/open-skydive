@@ -183,6 +183,26 @@ export function shouldTakeOver(input = {}) {
 
 const OVERLAY_GUARD_EPOCH = Symbol('overlayGuardEpoch')
 
+// Unmapping and remapping an active Wayland surface can trap Chromium in
+// XdgSurface::SetWindowGeometry. Keep that surface mapped and wait for the
+// transparent overlay to paint without ink before starting the settle delay.
+export function setOverlayCaptureVisibility(window, hidden, backend) {
+  const { webContents } = window
+  webContents.send('mark', { name: 'overlayVisibility', hidden })
+  if (backend === 'wayland-portal') {
+    if (!hidden) return
+    return webContents.executeJavaScript(`new Promise((resolve, reject) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (document.body && getComputedStyle(document.body).visibility === 'hidden') resolve()
+        else reject(new Error('Overlay still visible'))
+      }))
+    })`)
+  }
+  window.setOpacity?.(hidden ? 0 : 1)
+  if (hidden) window.hide?.()
+  else window.showInactive?.()
+}
+
 // Track overlay visuals and coordinate concurrent captures so:
 // 1) aborting during the compositor settle wait always rolls back depth & restores the overlay;
 // 2) concurrent captures share the same settle promise and never skip waiting;
@@ -282,8 +302,9 @@ export function createOverlayCaptureGuard({
     const hideEpoch = epoch
     depth++
     if (startedHide) {
+      let paint
       try {
-        hideWindow?.()
+        paint = hideWindow?.()
       } catch (err) {
         if (epoch === hideEpoch) {
           depth--
@@ -293,16 +314,20 @@ export function createOverlayCaptureGuard({
         throw err
       }
       if (epoch !== hideEpoch) return false
-      if (settleMs > 0) {
-        settlePromise = new Promise((resolve) => {
+      if (settleMs > 0 || paint?.then) {
+        settlePromise = new Promise((resolve, reject) => {
           settleResolve = resolve
-          settleTimer = setTimeout(() => {
-            settleTimer = null
-            settlePromise = null
-            settleResolve = null
-            resolve()
-          }, settleMs)
+          const settle = () => {
+            if (epoch !== hideEpoch) return
+            clearTimeout(settleTimer)
+            if (settleMs <= 0) return clearSettle()
+            settleTimer = setTimeout(clearSettle, settleMs)
+            settleTimer.unref?.()
+          }
+          if (!paint?.then) return settle()
+          settleTimer = setTimeout(() => reject(Error('Overlay hide timed out')), 1500)
           settleTimer.unref?.()
+          paint.then(settle, reject)
         })
       }
     }

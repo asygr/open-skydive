@@ -123,6 +123,7 @@ import { isWaylandPortalDisabled, isWaylandSession, openWaylandPortal, resolveSt
 import {
   classifyPointerTakeover,
   createOverlayCaptureGuard,
+  setOverlayCaptureVisibility,
   findDisplayById,
   listDisplays,
   resolveDisplay,
@@ -2551,14 +2552,10 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
   isAlive: () => Boolean(overlay && !overlay.isDestroyed()),
   clearPointer: () => mark({ name: 'pointer', state: 'clear', preview: true }),
   hideWindow() {
-    overlay.webContents.send('mark', { name: 'overlayVisibility', hidden: true })
-    overlay.setOpacity?.(0)
-    overlay.hide?.()
+    return setOverlayCaptureVisibility(overlay, true, control?.capabilities?.backend)
   },
   restoreWindow() {
-    overlay.webContents.send('mark', { name: 'overlayVisibility', hidden: false })
-    overlay.setOpacity?.(1)
-    overlay.showInactive?.()
+    setOverlayCaptureVisibility(overlay, false, control?.capabilities?.backend)
     refreshPanelOrder()
   },
 })

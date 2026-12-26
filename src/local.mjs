@@ -328,6 +328,9 @@ function single(text, anchors, voice) {
     ]
   }
   if (anchors) {
+    // A spoken correction can arrive here as "click for rest" after "actually".
+    if (voice && anchors.forest && /^click\s+for\s+rest$/i.test(s))
+      return [{ name: 'click', ...anchors.forest }]
     const theme = !p && themes.find(([, re]) => re.test(s))?.[0]
     const target = /标题|title|t[ií]tulo/i.test(s)
       ? 'title'

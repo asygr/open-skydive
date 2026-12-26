@@ -76,7 +76,25 @@ Engine construction took 1,539 / 1,714 / 2,482 ms in version order (one sample e
 
 A separate macOS fake-device attempt produced no transcript in three trials and was stopped during a fourth. None counted as a successful cancellation. All 301 local tests of follow-up, interruption, paused UI, provider event handling, editor recovery and voice guards passed with simulated inputs. The [four-turn Qwen Live case](https://github.com/Valen-Team/open-skydive/blob/363579f215d4f8230b27315b9d00014f39de0a84/tests/qwen-live.test.mjs#L325-L428) used Ask every time. One Completed proposal was cancelled, no click occurred during the answer or correction, and one approved Active click executed after Continue. The editor fixtures exercised interrupted typing and manual edits separately from this provider test.
 
-There were no human microphone trials, optional Qwen3-ASR trials, or network sessions with Gemini Live, OpenAI Realtime or Qwen Live. Cold startup, interruption-to-stop, last input, approval delay, verified completion and real task error rates remain unmeasured.
+### Human microphone on macOS
+
+One speaker used the built-in microphone on an Apple silicon Mac running macOS 26.7.3. The installed v0.6.5 release ran first, then a locally staged build of [9e54f4e](https://github.com/Valen-Team/open-skydive/tree/9e54f4e2308464af65842edf58df54708f89a009). Each used a separate profile, the same verified offline `zh-en` pack, Mandarin language preference, toggle listening and local Practice Canvas commands without desktop approvals. The speaker read the six prompts in order, five times on the release and four times on the later build.
+
+Each trial started on Sea. A stop required one explicit stop without a color change. A correction required one change straight to Forest and a completion event. Errors always failed. Observation continued for about 1.55 seconds after the first terminal event. The last two columns give median milliseconds from the last above-threshold microphone sample to the visible change or stop, with successful sample counts in parentheses. This proxy cannot measure proposal latency. The groups are too small for a useful p95.
+
+| Prompt | Expected | v0.6.5 | 9e54f4e | v0.6.5 ms (n) | 9e54f4e ms (n) |
+| --- | --- | --- | --- | --- | --- |
+| 把配色改成日落 | Sunset | 4/5 | 4/4 | 1554 (4) | 1981 (4) |
+| 把配色改成日落，算了取消 | Stop | 2/5 | 4/4 | 1455 (2) | 1934 (4) |
+| 把配色改成日落，别改了 | Stop | 0/5 | 4/4 | — | 1956 (4) |
+| 把配色改成日落，不对，改成森林 | Forest | 5/5 | 4/4 | 1673 (5) | 2095 (4) |
+| Click Sunset, cancel | Stop | 1/5 | 4/4 | 1336 (1) | 1700 (4) |
+| Click Sunset, actually click Forest | Forest | 0/5 | 0/4 | — | — |
+| **All trials** | | **12/30** | **20/24** | | |
+
+On v0.6.5, 10 of 15 cancellation attempts and 3 of 10 corrections selected Sunset. On 9e54f4e none did. All four failures on that build were English corrections that left Sea unchanged with an error. The last trial matched the words “for rest” in a partial transcript and reported an unsupported local command. The first three failures lack enough transcript evidence to assign the same cause. No audio or full transcripts were retained. The speaker read each prompt again, so timing and delivery may differ.
+
+No optional Qwen3-ASR or network sessions with Gemini Live, OpenAI Realtime or Qwen Live ran in this comparison. Cold startup, interruption-to-stop, last input, approval delay and verified desktop task completion remain unmeasured.
 
 ### Installed Practice Canvas
 

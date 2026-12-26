@@ -5,6 +5,7 @@ import { createLabelObserver, riskReview } from '../desktop/dual-brain.mjs'
 import { action, actionRisk, axTarget, createAxContext, delay, isAxClick, modelAction, needsReview, observedLabel, ocrTarget, parseResult, toPoint } from '../src/actions.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { planLocal } from '../src/local.mjs'
+import { amendSpeech } from '../desktop/voice-flow.mjs'
 import { createRecoveryEditor } from './helpers/recovery-editor.mjs'
 
 test('explicit revision prefixes in all three panel languages keep the goal', () => {
@@ -575,6 +576,25 @@ test('a misheard Mandarin theme correction selects only the replacement on the p
   assert.throws(() => planLocal(phrase, null, { voice: true }))
   assert.deepEqual(plan('输入“' + phrase + '”')[0], { name: 'type', text: phrase })
   assert.equal(plan('把标题改成部队')[2].text, '部队')
+})
+
+test('a spoken Forest correction split into two words clicks only the practice swatch', async () => {
+  const anchors = { dusk: { x: 10, y: 20 }, forest: { x: 40, y: 50 }, title: { x: 90, y: 95 } }
+  const { session, actions } = harness({ anchors: () => anchors }, { mode: 'local', desktop: false })
+  const edit = amendSpeech('Click Sunset, actually click for rest.')
+  assert.equal(edit.revised, true)
+  await session.submit(edit.text, { voice: true })
+  assert.deepEqual(actions, [{ name: 'click', ...anchors.forest }])
+  const plan = text => planLocal(text, anchors, { voice: true })
+  assert.deepEqual(plan('Click For Rest.')[0], { name: 'click', ...anchors.forest })
+  assert.throws(() => planLocal('click for rest', anchors))
+  assert.deepEqual(planLocal('click for rest', null, { voice: true })[0], {
+    name: 'locate', gesture: 'click', label: 'for rest',
+  })
+  for (const text of ['click for rest later', 'click for rest, cancel', 'click for rest if ready', 'click for rest?'])
+    assert.throws(() => plan(text), text)
+  assert.equal(plan('Type click for rest')[0].text, 'click for rest')
+  assert.equal(plan('Change title to for rest')[2].text, 'for rest')
 })
 
 test('a spoken withdrawal leaves the practice swatch alone and preserves literal text', async () => {

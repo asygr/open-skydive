@@ -96,6 +96,34 @@ On v0.6.5, 10 of 15 cancellation attempts and 3 of 10 corrections selected Sunse
 
 No optional Qwen3-ASR or network sessions with Gemini Live, OpenAI Realtime or Qwen Live ran in this comparison. Cold startup, interruption-to-stop, last input, approval delay and verified desktop task completion remain unmeasured.
 
+### Microphone interruptions in a macOS test window
+
+One speaker used a MacBook Air (M2, 16 GB, macOS 26.7.3) with the built-in microphone and a locally instrumented source build of [74979d7](https://github.com/Valen-Team/open-skydive/tree/74979d7c476b4c3a4178b43d44659dfe0a73d172). The app used the cached offline `zh-en` pack, Mandarin preference and toggle listening for both languages. The app handled speech, follow-ups, approval state and recovery. A local driver planned a fixed set of actions, approved each allowed step under Ask every time and operated real controls inside an isolated Electron window. It also simulated a manual title edit. No external apps or delivery services were connected.
+
+**Filters.** Ask for Completed, approve opening Filters and interrupt the pending selection with a progress question. In all four trials the old approval cleared. There were zero new Completed proposals after interruption, zero Completed clicks and zero clicks during the answer.
+
+| Spoken correction after the question | Finished | Observed result |
+| --- | --- | --- |
+| 改成进行中，然后继续 | 0/2 | Both stayed paused. Both keyword logs contained 进行中 and 继续. |
+| 改成进行中, then 继续 in a separate turn | 1/1 | The second turn replaced the first Active proposal. One approved Active click. |
+| Use active instead and continue | 1/1 | One approved Active click. |
+
+**Draft.** Start a 19-character fictional body, interrupt typing, change the title and refocus the body before asking to resume. The first driver stopped after all four interruptions because it expected a specific speech routing label. Typing paused at 4 and 7 characters in Mandarin and 4 and 6 in English. Neither English keyword log confirmed “Pause”. These four trials ended before recovery.
+
+The repeat checked the paused state and interrupted input directly. “输入正文 / 暂停 / 继续” stopped at 4 characters and “Type the body / Please wait / Resume” at 2. Both finished with the exact body, no repeated characters, the changed title intact and zero send events. The driver verified the focused text field and caret before approving the missing suffix. The [native verifier](https://github.com/Valen-Team/open-skydive/blob/74979d7c476b4c3a4178b43d44659dfe0a73d172/desktop/main.mjs#L1132) runs only on Windows. In a separate **injected-text control** without the test verifier, one resume left recovery uncertain and paused at 3 of 19 characters, preserving the edited title.
+
+**Timing.** Values are median milliseconds (sample count). The first and last microphone samples above RMS 0.016 approximate speech boundaries. Input offsets are signed relative to interruption onset. One English trial inserted four characters after onset, the last at +1,588 ms. All six drafts stopped writing by the paused state.
+
+| Interval | Filters | Draft |
+| --- | ---: | ---: |
+| Initial speech end to first proposal (open Filters or type) | 1,844.5 (4) | 1,675 (6) |
+| Interruption onset to paused state | 1,066 (4) | 962.5 (6) |
+| Last input before pause relative to onset | −2,021.5 (4) | −219 (6) |
+| Proposal to scripted approval, approved steps only | 828.5 (6) | 1,624 (8) |
+| Final speech end to verified completion in the window | 2,728 (2) | 3,605.5 (2) |
+
+The driver paced typing and approvals. These samples are too small for p95. Cold startup and audio stop time were unavailable with a warmed cache and playback disabled. The two tasks lack a same-device v0.6.3 versus v0.7.0 comparison, native macOS typing verification and runs with local Qwen3-ASR, Gemini Live, OpenAI Realtime or Qwen Live.
+
 ### Installed Practice Canvas
 
 A separate [Ubuntu 24.04 run](https://github.com/Valen-Team/open-skydive/actions/runs/51946063878/job/160607205643) fed eSpeak NG audio through Chromium's fake microphone to the installed v0.6.5 DEB. Each trial started with the Sea theme. The English positive control changed to Sunset. All four Mandarin trials ended in an error with the theme unchanged, including both rates of “算了取消”. The measurement job completed, but an unchanged theme with an error does not count as a successful cancellation.

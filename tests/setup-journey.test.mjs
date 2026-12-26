@@ -470,6 +470,7 @@ test('updater supports cancel, breakpoint resume, source switching, offline impo
       return serveRanged(fixturePayload, init)
     },
     execFileSyncImpl(cmd, args) {
+      if (cmd === 'plutil') return '0.7.0'
       if (cmd === 'hdiutil' && args[0] === 'attach') {
         const mp = args[args.indexOf('-mountpoint') + 1]
         mkdirSync(join(mp, 'Open Skydive.app'), { recursive: true })

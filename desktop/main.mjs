@@ -157,6 +157,7 @@ import {
 import { LocalTts } from './tts.mjs'
 import { createBridgeController, explicitSocketFromEnv, isPrivateIpcEnv } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
+import { createUpdatePrompt } from './update-prompt.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { applyPanelBounds, applyStudioBounds, assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
 import { trackScroll } from './undo.mjs'
@@ -180,6 +181,9 @@ const { app, BrowserWindow, Menu, dialog, globalShortcut, ipcMain, screen, shell
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
 const nativePlanner = (slot, provider) => createNativePlanner(slot, provider, screenshotSize, modelPool.send)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
+// Our DMG retains the Electron executable name, so isPackaged alone misses it.
+const macBundle = process.platform === 'darwin' && !process.defaultApp && root === join(process.resourcesPath, 'app')
+  ? resolveMacBundlePath(process.execPath) : null
 const base = loadConfig(join(root, '.env'))
 const development = await developmentDecisions(base, app.isPackaged)
 let config = base,
@@ -212,6 +216,8 @@ let config = base,
   qwenSetup,
   codexBootstrap,
   updater,
+  updatePrompt,
+  updateLanguage = 'en',
   workflowStore,
   workflowRunner,
   installing,
@@ -4127,10 +4133,20 @@ function setShortcutRecording(active) {
   return recordingShortcuts
 }
 
+function canRestartForUpdate() {
+  return quitCleanup === 'idle' && !control && !selecting && !pendingPortal && !session.controller &&
+    !session.task && !activeLive() && !mic && !testingMic && !audio.inputOwner && !ptt.isActive() &&
+    !recordingShortcuts && !installing && !demonstration
+}
+
+async function applyUpdate() {
+  if (!canRestartForUpdate()) return { action: 'deferred' }
+  const outcome = await updater.apply()
+  if (outcome?.action === 'openExternal' && outcome.url) await shell.openExternal(outcome.url)
+  return outcome
+}
+
 function register() {
-  // Our DMG retains the Electron executable name, so isPackaged alone misses it.
-  const macBundle = process.platform === 'darwin' && !process.defaultApp && root === join(process.resourcesPath, 'app')
-    ? resolveMacBundlePath(process.execPath) : null
   const requestMacPermission = createMacPermissionRequest({
     systemPreferences, dialog, win, bundle: macBundle,
     available: () => process.platform === 'darwin' && !win.isDestroyed() && win.isVisible() &&
@@ -4216,6 +4232,7 @@ function register() {
       )) throw Error('应用已暂停，请先唤出窗口')
       switch (op) {
         case 'boot':
+          updateLanguage = data
           trayController?.setLanguage(data)
           if (!speechPrefsInitialized) speechLanguage = data === 'zh' ? 'zh' : 'en'
           return capabilities()
@@ -4397,9 +4414,8 @@ function register() {
           if (data !== true) cancelExternalMcpTask()
           return await bridge.setDiscovery(data === true)
         case 'applyUpdate': {
-          if (control || selecting || session.controller) throw Error('请先退出桌面控制')
-          const outcome = await updater.apply()
-          if (outcome?.action === 'openExternal' && outcome.url) await shell.openExternal(outcome.url)
+          const outcome = await applyUpdate()
+          if (outcome?.action === 'deferred') throw Error('请先结束当前任务或录音，再重试更新')
           return updater.status()
         }
         case 'revealMacApp':
@@ -5501,10 +5517,27 @@ else app.whenReady().then(async () => {
   updater = createUpdater({
     currentVersion: app.getVersion(),
     directory: app.getPath('userData'),
-    isPackaged: app.isPackaged,
-    onStatus: (status) => send('updateStatus', status),
+    isPackaged: app.isPackaged || Boolean(macBundle),
+    canRestart: canRestartForUpdate,
+    onStatus: (status) => {
+      send('updateStatus', status)
+      if (status.automaticOffer) updatePrompt?.schedule()
+      if (updatePrompt && !win.isDestroyed()) {
+        win.setProgressBar(status.phase === 'downloading' ? (status.progress ?? 101) / 100 : -1)
+      }
+    },
     quit: () => app.quit(),
   })
+  if (macBundle) {
+    updatePrompt = createUpdatePrompt({
+      status: updater.status,
+      language: () => updateLanguage,
+      available: () => !win.isDestroyed() && win.isVisible() && win.isFocused() &&
+        !trayController.captureBlocked() && canRestartForUpdate(),
+      show: (options) => dialog.showMessageBox(win, options),
+      apply: applyUpdate,
+    })
+  }
   syncDeciders(setup.config)
   Menu.setApplicationMenu(
     process.platform === 'darwin'
@@ -6006,6 +6039,7 @@ app.on('will-quit', (event) => {
   modelPool.close()
   isolatedWorkflow.dispose?.()
   tts.dispose()
+  updatePrompt?.dispose()
   updater?.dispose()
   bridge?.disposeSync()
   globalShortcut.unregisterAll()

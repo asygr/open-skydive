@@ -132,6 +132,7 @@ const sources = {
     'trial-scroll.mjs',
     'undo.mjs',
     'tts.mjs',
+    'update-prompt.mjs',
     'updater.mjs',
     'valen-decision.mjs',
     'virtual-pointer.mjs',

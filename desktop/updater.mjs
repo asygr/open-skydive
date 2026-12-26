@@ -34,6 +34,9 @@ const IDLE_TIMEOUT_MS = 30000
 const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
 const STARTUP_DELAY_MS = 15000
 const USER_AGENT = 'open-skydive-updater'
+// Match our notarized Developer ID app, not just any valid (or ad hoc) signature.
+const MAC_REQUIREMENT = 'identifier "org.valenteam.open-skydive" and anchor apple generic' +
+  ' and certificate leaf[subject.OU] = "763Q4QSXXM" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 
 export function compareVersions(left, right) {
   if (!VERSION_RE.test(left) || !VERSION_RE.test(right)) {
@@ -556,6 +559,7 @@ export function createUpdater({
   idleTimeoutMs = IDLE_TIMEOUT_MS,
   maxUpdateBytes = MAX_UPDATE_BYTES,
   onStatus,
+  canRestart = () => true,
   quit = () => {},
 } = {}) {
   if (!VERSION_RE.test(currentVersion)) throw Error('Invalid currentVersion: ' + currentVersion)
@@ -591,15 +595,17 @@ export function createUpdater({
   const pendingUpgradeFile = join(directory, 'pending-upgrade.json')
   const updatesDir = join(directory, 'updates')
 
+  const defaultAutoCheck = platform === 'darwin' && arch === 'arm64' && isPackaged && !customBase
+
   function readPrefs() {
     try {
       const parsed = JSON.parse(readFileSync(prefsFile, 'utf8'))
       return {
-        autoCheck: typeof parsed?.autoCheck === 'boolean' ? parsed.autoCheck : false,
+        autoCheck: typeof parsed?.autoCheck === 'boolean' ? parsed.autoCheck : defaultAutoCheck,
         lastCheckedAt: Number.isFinite(parsed?.lastCheckedAt) ? parsed.lastCheckedAt : 0,
       }
     } catch {
-      return { autoCheck: false, lastCheckedAt: 0 }
+      return { autoCheck: defaultAutoCheck, lastCheckedAt: 0 }
     }
   }
 
@@ -674,6 +680,7 @@ export function createUpdater({
     resumable: false,
     lastUpgrade: initialUpgrade,
   }
+  let offer = null
   let downloadedFile = ''
   let expectedSha256 = ''
   let inflight = null
@@ -686,7 +693,13 @@ export function createUpdater({
   let periodicTimer = null
 
   function snapshotState() {
-    return { ...state, ...(state.lastUpgrade ? { lastUpgrade: { ...state.lastUpgrade } } : {}) }
+    return {
+      ...state,
+      automaticOffer: Boolean(offer && prefs.autoCheck),
+      offerId: offer?.id ?? null,
+      canDownload: Boolean(offer?.asset && target.canInstallInPlace),
+      ...(state.lastUpgrade ? { lastUpgrade: { ...state.lastUpgrade } } : {}),
+    }
   }
 
   function emit(patch) {
@@ -807,6 +820,7 @@ export function createUpdater({
   async function check(options = {}) {
     if (disposed || applying || restarting) return snapshotState()
     if (inflight) return inflight
+    offer = null
     const resume = options?.resume ?? defaultResume
     const minSpeedBytesPerSecond = options?.minSpeedBytesPerSecond ?? defaultMinSpeed
     const slowGraceMs = options?.slowGraceMs ?? defaultSlowGraceMs
@@ -817,7 +831,7 @@ export function createUpdater({
     inflight = (async () => {
       emit({ phase: 'checking', error: '', progress: null, sourceId: candidates[0].id })
       let lastAssetName = ''
-      let pinnedRelease
+      let pinnedRelease = options.confirmedRelease
       try {
         let lastError = null
         for (let idx = 0; idx < candidates.length; idx++) {
@@ -846,7 +860,8 @@ export function createUpdater({
                 resumable: false,
               })
             }
-            if (!target.canInstallInPlace || !latest.asset) {
+            if (options.notifyOnly || !target.canInstallInPlace || !latest.asset) {
+              if (options.notifyOnly) offer = { ...latest, id: randomUUID() }
               downloadedFile = ''
               expectedSha256 = ''
               return emit({
@@ -985,6 +1000,7 @@ export function createUpdater({
 
   async function importOfflineUpdate({ filePath, version, expectedSha256: expectedDigest } = {}) {
     if (disposed || applying || restarting) return snapshotState()
+    if (inflight) throw Error('请等待当前更新完成')
     if (!target.canInstallInPlace) throw Error('此安装方式不支持离线更新，请使用对应系统的安装包')
     if (!VERSION_RE.test(String(version || '')) || compareVersions(version, currentVersion) <= 0) throw Error('无效的离线更新版本号')
     const expected = String(expectedDigest || '').trim().toLowerCase()
@@ -1028,6 +1044,7 @@ export function createUpdater({
       throw err
     }
 
+    offer = null
     downloadedFile = dest
     expectedSha256 = expected
     return emit({
@@ -1078,6 +1095,14 @@ export function createUpdater({
   async function apply() {
     if (restarting) return { action: 'restarting' }
     if (applying) return applying
+    if (disposed) return { action: 'cancelled' }
+    if (offer?.asset && target.canInstallInPlace) {
+      // Keep cancellation available during the download. Pin the version, name
+      // and digest the user accepted, even if /latest or a mirror changes.
+      const result = await check({ confirmedRelease: offer, resume: true })
+      if (disposed || result.phase === 'cancelled') return { action: 'cancelled' }
+      if (result.phase !== 'ready') throw Error(result.error || '请重新检查更新')
+    }
     applying = applyOnce()
     try {
       return await applying
@@ -1101,7 +1126,10 @@ export function createUpdater({
       throw Error('更新包校验未通过，请重新检查更新')
     }
 
+    if (disposed) return { action: 'cancelled' }
     if (platform === 'darwin') {
+      // A new task or microphone session may have started during the download/hash.
+      if (!canRestart()) return { action: 'deferred' }
       const mountPoint = mkdtempSync(join(updatesDir, 'mount-'))
       const stagedApp = join(target.installRoot, `.Open Skydive.update-${pid}.app`)
       rmSync(stagedApp, { recursive: true, force: true })
@@ -1116,7 +1144,11 @@ export function createUpdater({
         execFileSyncImpl('ditto', [srcApp, stagedApp], { stdio: 'ignore' })
         execFileSyncImpl('hdiutil', ['detach', mountPoint, '-quiet'], { stdio: 'ignore' })
         mounted = false
-        execFileSyncImpl('codesign', ['--verify', '--strict', '--deep', stagedApp], { stdio: 'ignore' })
+        execFileSyncImpl('codesign', ['--verify', '--strict', '--deep', '-R=' + MAC_REQUIREMENT, stagedApp], { stdio: 'ignore' })
+        const version = execFileSyncImpl('plutil', [
+          '-extract', 'CFBundleShortVersionString', 'raw', join(stagedApp, 'Contents', 'Info.plist'),
+        ], { encoding: 'utf8' })
+        if (version.trim() !== state.latestVersion) throw Error('应用版本与更新清单不一致')
       } catch (e) {
         if (mounted) {
           try {
@@ -1138,15 +1170,25 @@ export function createUpdater({
           'old_pid="$1"; dest_app="$2"; staged_app="$3"; dmg_file="$4"; self_script="$5"',
           'i=0',
           'while [ "$i" -lt 120 ] && kill -0 "$old_pid" 2>/dev/null; do sleep 0.25; i=$((i + 1)); done',
+          'if kill -0 "$old_pid" 2>/dev/null; then rm -rf "$staged_app" "$self_script"; exit 1; fi',
           'bak="${dest_app}.bak.$$"',
           'rm -rf "$bak"',
           'if [ -d "$dest_app" ]; then mv "$dest_app" "$bak" || exit 1; fi',
           'if mv "$staged_app" "$dest_app"; then',
-          '  rm -rf "$bak" "$dmg_file" "$self_script"',
-          '  open "$dest_app" >/dev/null 2>&1 || true',
+          '  if open "$dest_app" >/dev/null 2>&1; then',
+          '    rm -rf "$bak" "$dmg_file" "$self_script"',
+          '  else',
+          '    if mv "$dest_app" "$staged_app" && mv "$bak" "$dest_app"; then',
+          '      rm -rf "$staged_app" "$self_script"',
+          '      open "$dest_app" >/dev/null 2>&1',
+          '    fi',
+          '    exit 1',
+          '  fi',
           'else',
-          '  [ -d "$bak" ] && mv "$bak" "$dest_app"',
-          '  rm -f "$self_script"',
+          '  if [ -d "$bak" ] && mv "$bak" "$dest_app"; then',
+          '    rm -rf "$staged_app" "$self_script"',
+          '    open "$dest_app" >/dev/null 2>&1',
+          '  fi',
           '  exit 1',
           'fi',
           '',
@@ -1318,14 +1360,16 @@ export function createUpdater({
     stopSchedule()
     if (!shouldSchedule()) return
     const due = Date.now() - prefs.lastCheckedAt >= AUTO_CHECK_INTERVAL_MS
+    const scheduledCheck = () => {
+      if (!shouldSchedule() || (platform === 'darwin' && state.phase === 'ready')) return
+      void check({ notifyOnly: platform === 'darwin' })
+    }
     startupTimer = setTimeout(() => {
       startupTimer = null
-      if (prefs.autoCheck) void check()
+      scheduledCheck()
     }, due ? STARTUP_DELAY_MS : Math.max(STARTUP_DELAY_MS, AUTO_CHECK_INTERVAL_MS - (Date.now() - prefs.lastCheckedAt)))
     startupTimer.unref?.()
-    periodicTimer = setInterval(() => {
-      if (prefs.autoCheck) void check()
-    }, AUTO_CHECK_INTERVAL_MS)
+    periodicTimer = setInterval(scheduledCheck, AUTO_CHECK_INTERVAL_MS)
     periodicTimer.unref?.()
   }
 

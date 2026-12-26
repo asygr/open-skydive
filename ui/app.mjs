@@ -3499,7 +3499,7 @@ function refreshUpdate(next = updateState) {
   $('checkUpdate').textContent = t(next.phase === 'checking' ? '正在检查…' : '检查更新')
   if ($('cancelUpdateBtn')) $('cancelUpdateBtn').hidden = !busy
   if ($('upgradeNoticeBanner') && $('upgradeNoticeText')) {
-    const hasUpgrade = Boolean(next.lastUpgrade?.version || next.lastUpgrade?.fromVersion)
+    const hasUpgrade = next.lastUpgrade?.status === 'upgraded'
     $('upgradeNoticeBanner').hidden = !hasUpgrade
     if (hasUpgrade) {
       $('upgradeNoticeText').textContent = pick(
@@ -3512,7 +3512,9 @@ function refreshUpdate(next = updateState) {
   setupJourneyUi?.update?.({ updater: next })
   const actionable = next.phase === 'ready' || next.phase === 'available'
   $('applyUpdate').hidden = !actionable
-  $('applyUpdate').textContent = t(next.phase === 'ready' ? '重启并更新' : '查看新版本')
+  $('applyUpdate').textContent = next.canDownload
+    ? pick('Update and restart', '更新并重启', 'Actualizar y reiniciar')
+    : t(next.phase === 'ready' ? '重启并更新' : '查看新版本')
   badge.hidden = !actionable || cfg.desktop
   badge.textContent =
     next.phase === 'ready'
@@ -3532,6 +3534,13 @@ function refreshUpdate(next = updateState) {
       `v${next.latestVersion} verified and ready. Restart to finish updating.`,
       `v${next.latestVersion} 已校验就绪，点击「重启并更新」完成安装。`,
       `v${next.latestVersion} verificada y lista. Reinicia para completar la actualización.`,
+    )
+    note.hidden = false
+  } else if (next.canDownload) {
+    note.textContent = pick(
+      `Download v${next.latestVersion} and restart after verification.`,
+      `可下载 v${next.latestVersion}，校验完成后将自动重启。`,
+      `Descarga v${next.latestVersion} y reinicia después de la verificación.`,
     )
     note.hidden = false
   } else if (next.phase === 'available') {

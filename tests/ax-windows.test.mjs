@@ -4,7 +4,9 @@ import { EventEmitter } from 'node:events'
 import { createAxContext, modelAction } from '../src/actions.mjs'
 import { requestText, systemInstructions, uiControlsFor } from '../desktop/vision.mjs'
 import { runAxWorker } from '../desktop/ax-worker.mjs'
-import { captureAxPreview, createAxCollector } from '../desktop/ax.mjs'
+import { Session } from '../src/session.mjs'
+import { createControlNumberController } from '../desktop/control-numbers.mjs'
+import { captureAxPreview, createAxCollector, createLocalAxAccess } from '../desktop/ax.mjs'
 import {
   WIN_CONTROL_TYPE,
   createWindowsAxReader,
@@ -476,6 +478,75 @@ test('multi-monitor mixed-DPI physical pixel <-> DIP coordinate conversion works
   assert.equal(stale.ok, false)
   assert.equal(stale.reason, 'outside_window')
   assert.equal(api.calls.some(([fn]) => fn === 'elementFromPoint'), false)
+  assert.equal(api.activeRefs, 0)
+})
+
+test('Single vision cancels a pending Save when its window moves from 150% to 200% scaling', async () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 720 }, scaleFactor: 1.5, physicalOrigin: { x: 0, y: 0 } },
+    { id: 2, bounds: { x: -960, y: 0, width: 960, height: 540 }, scaleFactor: 2, physicalOrigin: { x: -1920, y: 0 } },
+  ]
+  const owner = { hwnd: '1001', pid: 5000, rect: { x: 0, y: 0, width: 900, height: 600 } }
+  const nodes = new Map([['win1', { ...owner, controlType: WIN_CONTROL_TYPE.WINDOW, children: ['Profile', 'Billing'] }]])
+  function movePanels(x, scale) {
+    for (const [i, name] of ['Profile', 'Billing'].entries()) {
+      const y = (100 + 100 * i) * scale
+      nodes.set(name, { parent: 'win1', controlType: WIN_CONTROL_TYPE.GROUP, name, children: ['save' + i],
+        rect: { x, y: y - 20 * scale, width: 400 * scale, height: 80 * scale } })
+      nodes.set('save' + i, { parent: name, controlType: WIN_CONTROL_TYPE.BUTTON, name: 'Save',
+        rect: { x: x + 100 * scale, y, width: 80 * scale, height: 40 * scale } })
+    }
+  }
+  movePanels(0, displays[0].scaleFactor)
+  const api = makeFakeWinApi({ windows: [owner], nodes, hitMap: new Map([['210,180', 'save0'], ['210,330', 'save1']]) })
+  const reader = createWindowsAxReader(api)
+  const config = { desktop: true, mode: 'vision', brain: 'single', localAx: true, axTree: false, askPolicy: 'always' }
+  const getFocusToken = () => '1001:5000'
+  const scope = { getConfig: () => config, getFocusToken, getArea: () => displays[0].bounds, getPanels: () => [] }
+  const checks = []
+  const localAx = createLocalAxAccess({
+    ...scope, hasControl: () => true, runtime: { platform: 'win32' }, excludePid: 9999,
+    getDisplay: () => displays[0], getDisplays: () => displays,
+    getCollector: () => ({
+      snapshot: (req) => reader.snapshot(req),
+      hitTest(req) {
+        const hit = reader.hitTest(req)
+        checks.push(hit)
+        return hit
+      },
+    }),
+  })
+  const numbers = createControlNumberController({ ...scope, localAx, overlay() {} })
+  const inputs = []
+  const session = new Session({
+    focusToken: getFocusToken,
+    controlNumbers: (op, signal) => numbers[op](signal),
+    resolveControlNumber: (cmd, signal) => numbers.resolveNumber(cmd.number, cmd.gesture, signal),
+    perform: (a) => inputs.push(a),
+    plan: () => assert.fail('must not send local controls to the model'),
+  }, () => {})
+  Object.assign(session.config, config)
+  await session.submit('show numbers')
+  assert.equal(session.state.phase, 'done', session.state.text)
+  const pending = session.submit('click 1')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(session.state.phase, 'review', session.state.text)
+  assert.match(session.state.text, /Save/)
+  assert.deepEqual(inputs, [])
+
+  // Move the same HWND, leaving a stale UIA hit at the old physical point.
+  owner.rect = { x: -1920, y: 0, width: 1200, height: 800 }
+  nodes.get('win1').rect = owner.rect
+  movePanels(owner.rect.x, displays[1].scaleFactor)
+  api.calls.length = 0
+  checks.length = 0
+  session.review(session.state.id, true)
+  await pending
+  assert.equal(session.state.phase, 'error')
+  assert.deepEqual(checks.map((r) => r.reason), ['outside_window'])
+  assert.equal(api.calls.some(([method]) => method === 'elementFromPoint'), false)
+  assert.deepEqual(inputs, [])
+  assert.equal(numbers.hasActive(), false)
   assert.equal(api.activeRefs, 0)
 })
 

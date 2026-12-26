@@ -2551,6 +2551,16 @@ function translateSpanish(text, english) {
 
 export function t(text) {
   if (lang === 'zh' || !text) return text
+  const recheck = /^目标实时复检未通过 (\([a-z0-9_]+\))$/.exec(text)
+  if (recheck) return pick('Could not verify the target. Check it before trying again.', text,
+    'No se pudo verificar el control. Revísalo antes de volver a intentarlo.') + ' ' + recheck[1]
+  const numbers = /^已标出 (\d+) 个控件编号(（已按阅读顺序显示前 \1 个）)?，请说“点击编号 1”或“圈出编号 1”$/.exec(text)
+  if (numbers) {
+    const label = numbers[2]
+      ? pick(`First ${numbers[1]} controls in reading order`, text, `Primeros ${numbers[1]} controles en orden de lectura`)
+      : t('控件编号') + ' (' + numbers[1] + ')'
+    return label + '. ' + pick('Say "click 1" or "mark 1".', text, 'Di «click 1» o «mark 1».')
+  }
   const background = /^(后台只读检索|正在后台检索|正在后台加载|正在核验页面内容|正在打开范围内结果页) · (.+)$/.exec(text)
   if (background) return t(background[1]) + ' · ' + background[2]
   if (lang === 'es') {

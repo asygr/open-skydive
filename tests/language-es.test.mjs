@@ -38,6 +38,28 @@ async function loadLanguage(searchLang, navLang = 'en-US') {
   }
 }
 
+test('numbered control feedback and the last hit-test failure keep the UI language and reason', async () => {
+  const feedback = '已标出 2 个控件编号，请说“点击编号 1”或“圈出编号 1”'
+  const blocked = '目标实时复检未通过 (context_mismatch)'
+  const partial = feedback.replace('控件编号', '控件编号（已按阅读顺序显示前 2 个）')
+  for (const [locale, failure, first] of [
+    ['en', 'Could not verify', 'First 2'],
+    ['es-419', 'No se pudo verificar', 'Primeros 2'],
+    ['pt-BR', 'Não foi possível verificar', 'Primeiros 2'],
+  ]) {
+    const { t } = await loadLanguage(locale)
+    assert.ok(t(blocked).startsWith(failure))
+    assert.ok(t(blocked).endsWith('(context_mismatch)'))
+    assert.match(t(feedback), /2.*click 1.*mark 1/)
+    assert.doesNotMatch(t(feedback), /\p{Script=Han}/u)
+    assert.ok(t(partial).startsWith(first))
+    assert.equal(t('Quoted ' + blocked), 'Quoted ' + blocked)
+  }
+  const { t } = await loadLanguage('zh')
+  assert.equal(t(feedback), feedback)
+  assert.equal(t(blocked), blocked)
+})
+
 test('es-419 locale detection supports es, es-419, es-AR and navigator fallback', async () => {
   const esExplicit = await loadLanguage('es')
   assert.equal(esExplicit.lang, 'es')

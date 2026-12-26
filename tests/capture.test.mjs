@@ -215,6 +215,10 @@ test('X11 matches a single truncated display ID for both full-screen and region 
   assert.deepEqual((await capture(null)).area, display.bounds)
   assert.deepEqual((await capture(region)).area, region)
 
+  // Guide only uses its own driver but reads the same X11 capture sources.
+  control.capabilities.backend = 'guide-only'
+  assert.deepEqual((await capture(null)).area, display.bounds)
+
   // electron/electron#41755: the full ID is rounded when exposed as a JS number.
   display.id = 13702250537190212
   source.display_id = '3487859523'

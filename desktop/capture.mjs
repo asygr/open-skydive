@@ -406,7 +406,7 @@ export async function snapshotWithMeta(platform, control, panel, region, signal,
     frame = nativeImage.createFromBitmap(bitmap, { width, height })
     if (frame.isEmpty()) throw Error('无法从 Wayland Portal 授权流获取画面')
   } else {
-    const x11 = control.os === 'linux' && control.capabilities?.backend === 'native'
+    const x11 = control.os === 'linux' && ['native', 'guide-only'].includes(control.capabilities?.backend)
     const source = selectDisplaySource(captured, display, () => screen.getAllDisplays(), { x11 })
     if (!source) throw Error('无法唯一确定所选显示器画面，请重新选择屏幕（不会回退到主屏）')
     if (control.driver?.verifyCaptureSource && !control.driver.verifyCaptureSource(source, display, screen.getAllDisplays()))

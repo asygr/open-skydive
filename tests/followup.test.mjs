@@ -152,6 +152,7 @@ test('quote vs command distinction and one-breath correction with continue', () 
     'quoted switch phrase inside typing must not trigger switch',
   )
 
+  assert.equal(parseCorrectionWithContinue('改成“进行中然后继续”'), null)
   // One-breath correction + continue.
   for (const [utterance, expected] of fixtures.oneBreathValid) {
     const parsed = parseCorrectionWithContinue(utterance)
@@ -648,7 +649,7 @@ test('idle utterances are passed through untouched (never hijacking shortcuts or
 })
 
 test('LiveFollowUpGuard supports one-breath correction + continue only on final transcripts', () => {
-  for (const [phrase] of fixtures.oneBreathValid.slice(0, 5)) {
+  for (const [phrase] of fixtures.oneBreathValid.slice(0, 7)) {
     // Unmarked fragment (final: false) MUST stay read-only.
     const unmarked = new LiveFollowUpGuard()
     unmarked.interrupt()

@@ -8,6 +8,13 @@
       "expectedRevisionIncludes": "Use Active instead"
     },
     {
+      "name": "zh-filter-active-unpunctuated",
+      "initialGoal": "打开筛选并选择已完成",
+      "question": "刚才做了什么",
+      "correctionWithContinue": "改成进行中然后继续",
+      "expectedRevisionIncludes": "改成进行中"
+    },
+    {
       "name": "zh-filter-active-one-breath",
       "initialGoal": "打开筛选并选择已完成",
       "question": "等一下，刚才点了什么？",
@@ -31,6 +38,8 @@
   "oneBreathValid": [
     ["Use Active instead. Continue.", "Use Active instead"],
     ["改成进行中，继续。", "改成进行中"],
+    ["改成进行中然后继续", "改成进行中"],
+    ["换为待处理 然后 继续执行。", "换为待处理"],
     ["不对，改成进行中，继续执行", "改成进行中"],
     ["Switch that to \"In Progress\". Please resume!", "Switch that to \"In Progress\""],
     ["换为“进行中”，请继续。", "换为“进行中”"],
@@ -53,6 +62,18 @@
     "改成那个，继续",
     "改成删除，继续",
     "改成进行中，先别继续",
+    "改成进行中然后继续吗",
+    "改成进行中然后继续？",
+    "改成进行中然后不要继续",
+    "改成进行中继续",
+    "改成删除然后继续",
+    "改成那个然后继续",
+    "改成取消然后继续",
+    "输入改成进行中然后继续",
+    "改成进行中然后继续然后继续",
+    "改成进行中等一下然后继续",
+    "改成进行中不对然后继续",
+    "改成进行中或已完成然后继续",
     "点击继续，继续",
     "“改成进行中，继续。”",
     "改成“进行中，继续。"

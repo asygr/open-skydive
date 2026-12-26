@@ -229,9 +229,15 @@ function isQuestionText(text) {
 // unquoted trailing continuation (e.g. "Use Active instead. Continue." / "改成进行中，继续。").
 export function parseCorrectionWithContinue(text) {
   if (typeof text !== 'string') return null
-  const trimmed = text.trim()
+  let trimmed = text.trim()
   if (!trimmed || trimmed.length > MAX_TEXT_LENGTH || hasUnbalancedQuotes(trimmed) || isQuotedOrReportedText(trimmed)) {
     return null
+  }
+  // Offline Mandarin transcripts often omit the comma before 然后继续.
+  // Only infer a boundary after a direct replacement, never inside dictated text.
+  const spoken = /^([改换][成为用][\p{Script=Han}\w]+?)\s*然后\s*继续(?:执行|操作)?[。.!！]*$/u.exec(trimmed)
+  if (spoken && !/(?:然后|不对|还是|或者?|别|不要|暂停|停止|取消|继续|输入|写入|等一[等下])/.test(spoken[1])) {
+    trimmed = trimmed.replace(/\s*然后\s*继续/, '，然后继续')
   }
   const clauses = splitUnquotedClauses(trimmed)
   if (clauses.length < 2) return null

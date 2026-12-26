@@ -1544,8 +1544,11 @@ test('disconnect and reconnect NEVER replay pending actions, and display change 
     assert.equal(session.state.phase, 'idle')
     assert.equal(performCount, 0)
 
-    // Stopping screen share cancels pending desktop action while keeping voice connected!
+    // Ask for a new action on the second display before stopping screen share.
     live.setScreenSharing(true)
+    live.setMicActive(true)
+    live.pushAudio(new Float32Array(1600).fill(0.25))
+    conn2.sendJson({ serverContent: { inputTranscription: { text: 'Click Menu.', finished: true } } })
     live.sendFrame(SAMPLE_JPEG, { displayId: 2, reliable: true, force: true })
     conn2.sendJson({
       toolCall: {
@@ -2010,6 +2013,9 @@ test('Live binds a command to the exact stamped image, turn and sharing interval
   live.setScreenSharing(true)
   const fresh = send()
   assert.equal(await call('prior-share', third), 'frame_binding_unavailable')
+  assert.equal(await call('before-speech', fresh), 'read_only_follow_up')
+  live.setMicActive(true)
+  live.pushAudio(new Float32Array(1600).fill(0.25))
   conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Save.', finished: true } } })
   assert.equal(await call('current', fresh), 'mock')
   assert.equal(proposed.length, 1)

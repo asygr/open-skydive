@@ -148,6 +148,7 @@ export class LiveSession {
 
   #apiKey
   #followUp
+  #awaitingSharedSpeech = false
   #speechStart = null
   #speechEnd = null
 
@@ -225,6 +226,7 @@ export class LiveSession {
     this.sessionId = 'live-' + randomUUID().slice(0, 12)
     // Qwen manages its own recording and request boundaries.
     this.#followUp = this.protocol ? null : new LiveFollowUpGuard()
+    this.#awaitingSharedSpeech = false
     this.#speechStart = null
     this.#speechEnd = null
     this.#advanceTurn()
@@ -347,6 +349,13 @@ export class LiveSession {
     if (!next) {
       const wasSharing = this.screenSharing
       if (wasSharing && this.protocol && this.ready) this.interrupt(reason)
+      if (wasSharing && this.#followUp) {
+        // Gemini has no input item IDs. Ignore delayed transcripts until
+        // fresh microphone activity on the newly shared screen.
+        this.#awaitingSharedSpeech = true
+        this.bargeInSamples = 0
+        this.#followUp.waitForInput()
+      }
       this.screenSharing = false
       this.frameContext = null
       this.lastFrameHash = ''
@@ -357,6 +366,7 @@ export class LiveSession {
       if (wasSharing) this.#emitState()
       return false
     }
+    if (!this.screenSharing) this.bargeInSamples = 0
     this.screenSharing = true
     this.#emitState()
     return true
@@ -377,7 +387,8 @@ export class LiveSession {
     // Keep listening for interruptions, but never interrupt the user's own recording.
     const awaitingResponse = this.protocol?.busy && !this.protocol.recording
     const canInterrupt = this.autoBargeIn && (this.speaking || this.pendingCalls.size > 0 || awaitingResponse)
-    if (canInterrupt || this.liveGoal?.paused) {
+    const awaitingSpeech = this.screenSharing && this.#awaitingSharedSpeech
+    if (canInterrupt || this.liveGoal?.paused || awaitingSpeech) {
       let sum = 0
       for (let i = 0; i < samples.length; i++) {
         const s = Number(samples[i]) || 0
@@ -394,6 +405,7 @@ export class LiveSession {
         if (this.bargeInSamples >= BARGE_IN_MIN_SAMPLES) {
           this.bargeInSamples = 0
           if (canInterrupt) this.interrupt('barge_in')
+          if (awaitingSpeech) this.#awaitingSharedSpeech = false
           // Gemini has no committed item ID. Require new local speech
           // before a transcript can change the paused request.
           if (this.liveGoal?.paused) {
@@ -671,6 +683,7 @@ export class LiveSession {
   }
 
   #observeInput(input, text) {
+    if (this.#awaitingSharedSpeech) return
     const start = audioSeconds(input.startOffset)
     const end = audioSeconds(input.endOffset)
     // Delayed packets still go to the transcript UI. They cannot take

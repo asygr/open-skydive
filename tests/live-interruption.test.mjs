@@ -91,6 +91,36 @@ async function connect(t, provider, host = {}) {
   return { settled: () => result, live, session, events, frame, commit, say, speak, propose, socket }
 }
 
+test('OpenAI requires a new instruction after sharing resumes, even on a new frame', async (t) => {
+  for (const when of ['before revoke', 'while unshared', 'commit while unshared', 'both delayed', 'late commit only']) {
+    const { live, session, events, socket, say, propose, settled } = await connect(t, 'OpenAI')
+    session.config.askPolicy = 'always'
+    await say('Choose Completed.')
+    const start = () => socket.deliver({ type: 'input_audio_buffer.speech_started', item_id: 'prior' })
+    const commit = () => socket.deliver({ type: 'input_audio_buffer.committed', item_id: 'prior' })
+    if (when === 'before revoke') await start()
+    live.setScreenSharing(false)
+    live.pushAudio(new Float32Array(2400).fill(0.25))
+    if (when === 'while unshared') await start()
+    if (when === 'commit while unshared') await commit()
+    live.setScreenSharing(true)
+    live.pushAudio(new Float32Array(2400))
+    if (when === 'both delayed') await start()
+    if (when !== 'commit while unshared') await commit()
+    await say('Click Completed.', 'prior')
+    await propose('stale', 'Click Completed')
+    assert.deepEqual(events, [], when)
+    assert.equal(live.liveGoal.snapshot(), undefined, when)
+    live.pushAudio(new Float32Array(2400).fill(0.25))
+    await say('Click Active.')
+    await propose('new', 'Click Active')
+    assert.equal(session.state.phase, 'review', when)
+    session.review(session.state.id, true)
+    await settled()
+    assert.deepEqual(events, ['proposal new', 'click'], when)
+  }
+})
+
 for (const [first, last] of [[false, true], [undefined, true], [undefined, undefined]]) {
   test(`Gemini summarizes split goals with finished flags ${first}, ${last}`, async (t) => {
     for (const [start, end, goal] of [
@@ -145,6 +175,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     assert.equal(live.liveGoal.snapshot(), undefined)
     live.setScreenSharing(true)
     if (provider === 'Gemini') await socket.deliver({ serverContent: { turnComplete: true } })
+    if (provider === 'OpenAI') live.pushAudio(new Float32Array(2400).fill(0.25))
     await say('Choose Active')
     await propose('old', 'Click a filter')
     assert.equal(session.state.phase, 'review')
@@ -233,6 +264,94 @@ for (const provider of ['Gemini', 'OpenAI']) {
     live.close()
     assert.equal(live.liveGoal.snapshot(), undefined)
   })
+
+  test(provider + ' requires a new instruction before using a restored share', async (t) => {
+    const { live, session, events, socket, say, propose, settled } = await connect(t, provider)
+    session.config.askPolicy = 'always'
+    await say('Choose Completed.')
+    live.setScreenSharing(false)
+    live.setScreenSharing(true)
+    if (provider === 'Gemini') {
+      await socket.deliver({ serverContent: { turnComplete: true } })
+      await socket.deliver({ serverContent: { inputTranscription: { text: 'Click Completed.', finished: true } } })
+    }
+    await propose('stale', 'Click Completed')
+    assert.deepEqual(events.filter((e) => e !== 'silence'), [])
+    assert.equal(live.liveGoal.snapshot(), undefined)
+    if (provider === 'OpenAI') live.pushAudio(new Float32Array(2400).fill(0.25))
+    await say('Click Active.')
+    await propose('new', 'Click Active')
+    assert.equal(session.state.phase, 'review')
+    session.review(session.state.id, true)
+    await settled()
+    assert.deepEqual(events.filter((e) => e !== 'silence'), ['proposal new', 'click'])
+  })
+
+  test(provider + ' opens Filters once and applies only Active after the spoken correction', async (t) => {
+    const applied = []
+    const { session, live, events, say, speak, propose, settled } = await connect(t, provider, {
+      perform(action) { applied.push([action.name, action.x, action.y]) },
+    })
+    session.config.askPolicy = 'always'
+    const click = (id, goal, x) => propose(id, goal, [{ name: 'click', x, y: 200 }])
+    await say('Choose Completed.')
+    await click('filters', 'Open Filters', 100)
+    assert.equal(session.state.phase, 'review')
+    session.review(session.state.id, true)
+    await settled()
+    await tick()
+    await click('old', 'Click Completed', 300)
+    assert.equal(session.state.phase, 'review')
+    const stale = session.state.id
+    await speak()
+    live.interrupt()
+    await say('Wait. What did you just click?')
+    await click('during-answer', 'Click Completed', 300)
+    await say('Use Active instead.')
+    await click('early', 'Click Active', 700)
+    assert.deepEqual(applied, [['click', 100, 200]])
+    await say('Continue.')
+    await click('duplicate', 'Open Filters', 100)
+    await click('obsolete', 'Click Completed', 300)
+    await click('corrected', 'Click Active', 700)
+    assert.deepEqual(events, ['proposal filters', 'proposal old', 'audio', 'silence', 'proposal corrected'])
+    assert.equal(session.state.phase, 'review')
+    const current = session.state.id
+    assert.notEqual(current, stale)
+    session.review(stale, true)
+    await tick()
+    assert.deepEqual(applied, [['click', 100, 200]])
+    session.review(current, true)
+    await settled()
+    assert.equal(session.state.phase, 'done')
+    assert.deepEqual(applied, [['click', 100, 200], ['click', 700, 200]])
+  })
+
+  for (const stop of ['Stop', 'revoking and restoring sharing']) {
+    test(provider + ' ignores late transcripts, calls and approvals after ' + stop, async (t) => {
+      const { live, session, events, say, propose, frame, commit } = await connect(t, provider)
+      await say('Choose Completed.')
+      const oldFrame = frame()
+      await propose('old', 'Click Completed', undefined, oldFrame)
+      assert.equal(session.state.phase, 'review')
+      const approval = session.state.id
+      const delayed = await commit()
+      if (stop === 'Stop') live.close('stop')
+      else {
+        live.setScreenSharing(false)
+        await propose('revoked', 'Click Completed', undefined, oldFrame)
+        live.setScreenSharing(true)
+      }
+      await say('Continue.', delayed)
+      assert.equal(live.liveGoal.snapshot(), undefined)
+      session.review(approval, true)
+      await propose('late', 'Click Completed', undefined, oldFrame)
+      if (stop !== 'Stop') await propose('fresh-frame', 'Click Completed')
+      await tick()
+      assert.deepEqual(events.filter((e) => e !== 'silence'), ['proposal old'])
+      assert.notEqual(session.state.phase, 'review')
+    })
+  }
 
   test(provider + ' continues only the corrected goal with fresh evidence, ID and approval', async (t) => {
     const { live, session, say, propose, frame, events, settled } = await connect(t, provider)

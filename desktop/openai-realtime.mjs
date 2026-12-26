@@ -354,6 +354,7 @@ export class OpenAiRealtimeSession {
   #apiKey
   #followUp = new LiveFollowUpGuard()
   #seenInputIds = new Set()
+  #awaitingSharedSpeech = false
   #speechItemId = null
   #pendingInput = null
   #heldCall = null
@@ -495,6 +496,7 @@ export class OpenAiRealtimeSession {
     this.needsToolResponseCreate = false
     this.#followUp = new LiveFollowUpGuard()
     this.#seenInputIds.clear()
+    this.#awaitingSharedSpeech = false
     this.#speechItemId = null
     this.#pendingInput = null
     this.#followUpRequestId = null
@@ -620,6 +622,15 @@ export class OpenAiRealtimeSession {
     }
     if (!next) {
       const wasSharing = this.screenSharing
+      if (wasSharing) {
+        this.#awaitingSharedSpeech = true
+        this.#speechItemId = null
+        this.#pendingInput = null
+        this.#followUpRequestId = null
+        this.#followUp.waitForInput()
+        this.#readOnlyResponse = true
+        this.needsToolResponseCreate = false
+      }
       this.screenSharing = false
       this.frameContext = null
       this.lastFrameHash = ''
@@ -629,6 +640,7 @@ export class OpenAiRealtimeSession {
       if (wasSharing) this.#emitState()
       return false
     }
+    if (!this.screenSharing) this.bargeInSamples = 0
     this.screenSharing = true
     this.#emitState()
     return true
@@ -647,7 +659,9 @@ export class OpenAiRealtimeSession {
     }
     // A continuation can be waiting for a frame or response.created before
     // the server reports speech_started. Let local speech veto it immediately.
-    if (this.autoBargeIn && (this.speaking || this.responseActive || this.pendingCalls.size > 0 || this.liveGoal.resuming)) {
+    const canInterrupt = this.autoBargeIn && (this.speaking || this.responseActive || this.pendingCalls.size > 0 || this.liveGoal.resuming)
+    const awaitingSpeech = this.screenSharing && this.#awaitingSharedSpeech
+    if (canInterrupt || awaitingSpeech) {
       let sum = 0
       for (let i = 0; i < samples.length; i++) {
         const s = Number(samples[i]) || 0
@@ -659,7 +673,8 @@ export class OpenAiRealtimeSession {
         this.bargeInSamples += samples.length
         if (this.bargeInSamples >= minSamples) {
           this.bargeInSamples = 0
-          this.interrupt('barge_in')
+          if (canInterrupt) this.interrupt('barge_in')
+          if (awaitingSpeech) this.#awaitingSharedSpeech = false
         }
       } else {
         this.bargeInSamples = 0
@@ -900,6 +915,12 @@ export class OpenAiRealtimeSession {
       return
     }
 
+    // A recording from the old share or the voice-only interval can arrive
+    // entirely after sharing resumes. Retire its ID until new local speech.
+    if (this.#awaitingSharedSpeech && (type === 'input_audio_buffer.speech_started' || type === 'input_audio_buffer.committed')) {
+      if (event.item_id) this.#seenInputIds.add(event.item_id)
+      return
+    }
     if (type === 'input_audio_buffer.speech_started') {
       // Speech can start between response.create and response.created.
       // Retire the old transcript even if there is nothing to cancel yet.

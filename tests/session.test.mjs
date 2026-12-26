@@ -1550,6 +1550,75 @@ test('a fully landed editor action with a delayed acknowledgement is never typed
   assert.notEqual(session.state.phase, 'error', session.state.text)
 })
 
+test('spoken body recovery keeps a manual title edit and never sends the draft', async () => {
+  for (const [body, revision] of [
+    ['项目计划', '改口：补全原文，不要发送'],
+    ['Team update', 'Revise: finish the original text, do not send'],
+  ]) {
+    const editor = createRecoveryEditor({ fieldId: 'body' })
+    const verifier = editor.createVerifier()
+    const { session } = harness({
+      focusToken: () => editor.getFocusToken(),
+      plan: ({ rounds, observe }) => {
+        observe({ hash: String(rounds) })
+        return rounds > 1 ? [done] : [{ name: 'type', text: body }, done]
+      },
+      perform: editor.createPerformHandler((handle) => {
+        if (editor.getRecord().typePerformCount === 1) {
+          handle.applyPrefix(2)
+          session.takeOver()
+        } else handle.applyAll()
+        handle.resolve()
+      }),
+      captureInputRecovery: ({ action, focus, authorization, signal }) => verifier.capture({
+        authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+        window: { focusToken: focus }, scope: { shared: true }, expectedText: action.text, signal,
+      }),
+      checkInputRecovery: ({ token, authorization }, signal) => verifier.check({
+        token, authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+        window: { focusToken: editor.getFocusToken() }, scope: { shared: true }, signal,
+      }),
+      releaseInputRecovery: (token) => verifier.release(token),
+    }, { mode: 'vision', desktop: true, askPolicy: 'always', reviseGoal: true })
+    const start = session.submit('Draft the body', { voice: true })
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    const stale = session.state.id
+    session.review(stale, true, { verifyInput: true })
+    await start
+    assert.equal(session.state.phase, 'paused')
+    assert.equal(editor.getText(), body.slice(0, 2))
+
+    editor.switchField('title', { text: 'Old title' })
+    editor.replaceText('Edited title')
+    editor.switchField('body')
+    const finish = session.submit(revision, { voice: true })
+    await tick()
+    assert.equal(session.state.phase, 'review', revision)
+    const fresh = session.state.id
+    assert.notEqual(fresh, stale)
+    assert.equal(session.state.review, '只补输经核验缺少的文字')
+    session.review(stale, true)
+    await tick()
+    assert.equal(editor.getRecord().typePerformCount, 1)
+    session.review(fresh, true)
+    await finish
+    assert.equal(session.state.phase, 'done')
+    assert.equal(editor.getText(), body)
+    editor.switchField('title')
+    assert.equal(editor.getText(), 'Edited title')
+    const { writes, performCount, typePerformCount, sendCount } = editor.getRecord()
+    assert.equal(performCount, 2)
+    assert.equal(typePerformCount, 2)
+    assert.deepEqual(writes.filter((w) => w.source === 'perform').map((w) => [w.fieldId, w.text]), [
+      ['body', body.slice(0, 2)],
+      ['body', body.slice(2)],
+    ])
+    assert.equal(sendCount, 0)
+    verifier.dispose()
+  }
+})
+
 test('a manual edit in the editor fixture keeps recovery paused without another input', async () => {
   const editor = createRecoveryEditor()
   const verifier = editor.createVerifier()

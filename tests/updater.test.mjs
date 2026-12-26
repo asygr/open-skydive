@@ -1,14 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { MAX_UPDATE_BYTES, compareVersions, createUpdater, detectInstallTarget } from '../desktop/updater.mjs'
 
 const hexSha = (buf) => createHash('sha256').update(buf).digest('hex')
+
+function launcherExit(code) {
+  const child = new EventEmitter()
+  child.unref = () => {}
+  queueMicrotask(() => child.emit('exit', code, null))
+  return child
+}
 
 test('compareVersions orders semantic versions and rejects malformed tags', () => {
   assert.equal(compareVersions('0.6.0', '0.6.0'), 0)
@@ -157,7 +166,7 @@ test('createUpdater verifies SHA-256, supports legacy release fallback, blocks T
       },
       spawnImpl(cmd, args, opts) {
         spawned.push({ cmd, args, opts })
-        return { unref() {} }
+        return launcherExit(0)
       },
       onStatus: (s) => events.push(s.phase),
       quit: () => {
@@ -189,6 +198,29 @@ test('createUpdater verifies SHA-256, supports legacy release fallback, blocks T
     await assert.rejects(() => updater.apply(), /校验未通过/)
     assert.equal(quitCount, 0)
 
+    // A failed launcher must leave the app running and remove its helper.
+    const failedLaunch = createUpdater({
+      directory: join(dir, 'failedLaunch'),
+      currentVersion: '0.6.0',
+      platform: 'win32',
+      isPackaged: true,
+      pid: 4242,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      installTarget: {
+        assetKey: 'win32-x64-exe',
+        canInstallInPlace: true,
+        targetPath: targetExe,
+        installRoot: dirname(targetExe),
+      },
+      spawnImpl: () => launcherExit(1),
+      quit: () => { quitCount++ },
+    })
+    assert.equal((await failedLaunch.check()).phase, 'ready')
+    await assert.rejects(failedLaunch.apply(), /Windows/)
+    assert.equal(quitCount, 0)
+    assert.equal(existsSync(join(dir, 'failedLaunch', 'updates', 'apply-win-4242.ps1')), false)
+    assert.equal(failedLaunch.status().lastUpgrade.status, 'rolled-back')
+
     // 5. Re-download and apply cleanly (concurrent and sequential apply() calls deduplicate); verify positional argv and preference persistence.
     const readyAgain = await updater.check()
     assert.equal(readyAgain.phase, 'ready')
@@ -207,8 +239,36 @@ test('createUpdater verifies SHA-256, supports legacy release fallback, blocks T
     assert.equal(spawned[0].args.at(-1), spawned[0].args[7])
     const scriptText = readFileSync(spawned[0].args[7], 'utf8')
     assert.equal(scriptText.includes('Open Skydive $1'), false)
-    assert.match(scriptText, /param\(\[int\]\$OldPid, \[string\]\$Installer, \[string\]\$ExpectedSha, \[string\]\$TargetExe, \[string\]\$InstallRoot, \[string\]\$SelfScript\)/)
+    assert.match(scriptText, /param\(\[int\]\$OldPid, \[string\]\$Installer, \[string\]\$ExpectedSha, \[string\]\$TargetExe, \[string\]\$InstallRoot, \[string\]\$SelfScript, \[switch\]\$Launch\)/)
     assert.match(scriptText, /-ArgumentList "\/S \/D=\$InstallRoot"/)
+
+    const { cmd, args, opts } = spawned[0]
+    assert.equal(args[8], '-Launch')
+    assert.notEqual(opts.detached, true)
+    assert.equal(opts.windowsHide, true)
+    if (process.platform === 'win32') {
+      // Force the hash rejection path. This only exercises the helper against
+      // a dummy file and verifies that PowerShell actually executed the script.
+      writeFileSync(stagedExe, 'changed after handoff')
+      const helper = spawn(cmd, args, opts)
+      const [code, signal] = await once(helper, 'exit', { signal: AbortSignal.timeout(45000) })
+      assert.equal(signal, null)
+      assert.equal(code, 0)
+      // The launcher has exited. The worker must independently reach cleanup.
+      for (let i = 0; i < 200 && existsSync(args[7]); i++) await delay(100)
+      assert.equal(existsSync(args[7]), false)
+      assert.equal(readFileSync(stagedExe, 'utf8'), 'changed after handoff')
+
+      // Cleanup alone also happens on an installer error. Run the same worker
+      // directly to check the specific refusal before any installation.
+      writeFileSync(args[7], scriptText)
+      const worker = spawnSync(cmd, args.filter((arg) => arg !== '-Launch'), {
+        ...opts, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8',
+      })
+      assert.equal(worker.status, 1)
+      assert.match(worker.stderr, /SHA-256 mismatch/)
+      assert.equal(existsSync(args[7]), false)
+    }
 
     assert.equal(updater.status().autoCheck, false)
     updater.setAutoCheck(true)
@@ -598,7 +658,7 @@ test('createUpdater rejects unsafe Windows installRoot and blocks concurrent/pos
       },
       spawnImpl(cmd, args, opts) {
         spawned.push({ cmd, args, opts })
-        return { unref() {} }
+        return launcherExit(0)
       },
       quit: () => {
         quitCount++

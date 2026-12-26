@@ -1,5 +1,6 @@
 // Lightweight desktop updater: HTTPS manifest + streaming SHA-256 check + safe post-quit swap.
 import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { execFileSync, spawn } from 'node:child_process'
 import {
   accessSync,
@@ -1231,11 +1232,25 @@ export function createUpdater({
       writeFileSync(
         helper,
         [
-          'param([int]$OldPid, [string]$Installer, [string]$ExpectedSha, [string]$TargetExe, [string]$InstallRoot, [string]$SelfScript)',
+          'param([int]$OldPid, [string]$Installer, [string]$ExpectedSha, [string]$TargetExe, [string]$InstallRoot, [string]$SelfScript, [switch]$Launch)',
           '$ErrorActionPreference = "Stop"',
+          'if ($Launch) {',
+          '  $paths = @($SelfScript, $OldPid, $Installer, $ExpectedSha, $TargetExe, $InstallRoot, $SelfScript)',
+          `  $quoted = $paths | ForEach-Object { '"{0}"' -f $_ }`,
+          '  $params = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File") + $quoted',
+          '  Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList $params -WindowStyle Hidden',
+          '  exit 0',
+          '}',
           'try {',
           '  Wait-Process -Id $OldPid -Timeout 30 -ErrorAction SilentlyContinue',
-          '  $hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()',
+          '  if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) { throw "Application is still running" }',
+          // Windows PowerShell may inherit a module path without Get-FileHash.
+          '  $sha = [System.Security.Cryptography.SHA256]::Create()',
+          '  try {',
+          '    $file = [System.IO.File]::OpenRead($Installer)',
+          '    try { $hash = [BitConverter]::ToString($sha.ComputeHash($file)).Replace("-", "").ToLowerInvariant() }',
+          '    finally { $file.Dispose() }',
+          '  } finally { $sha.Dispose() }',
           '  if ($hash -ne $ExpectedSha) { throw "SHA-256 mismatch" }',
           '  $proc = Start-Process -FilePath $Installer -ArgumentList "/S /D=$InstallRoot" -Wait -PassThru',
           '  if ($proc.ExitCode -eq 0 -and (Test-Path -LiteralPath $TargetExe)) {',
@@ -1262,6 +1277,7 @@ export function createUpdater({
             'Hidden',
             '-File',
             helper,
+            '-Launch',
             String(pid),
             downloadedFile,
             expectedSha256,
@@ -1269,8 +1285,12 @@ export function createUpdater({
             installRoot,
             helper,
           ],
-          { detached: true, stdio: 'ignore', windowsHide: true },
+          { stdio: 'ignore', windowsHide: true, timeout: 15000 },
         )
+        // Detached PowerShell can exit 0 without reading -File. An attached
+        // launcher must start the independent worker before Electron quits.
+        const [code] = await once(child, 'exit')
+        if (code !== 0) throw Error('无法启动 Windows 更新程序')
         return finishRestart(child)
       } catch (e) {
         rmSync(helper, { force: true })
